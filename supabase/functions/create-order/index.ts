@@ -478,9 +478,33 @@ Deno.serve(async (req: Request) => {
         console.error("Moolre payment initialization failed:", error);
         return respond({ success: false, error: "Mobile Money payment could not be started. Please contact the store before retrying." }, 502, headers);
       }
-      const code = text(gatewayResult.code, 20);
+      let code = text(gatewayResult.code, 20);
       const otpRequired = code === "TP14";
-      const initiated = gatewayResponse.ok && Number(gatewayResult.status) === 1 && (otpRequired || code === "TR099");
+      if (gatewayResponse.ok && Number(gatewayResult.status) === 1 && code === "TP17") {
+        try {
+          gatewayResponse = await fetch(`${moolreBaseUrl}/open/transact/payment`, {
+            method: "POST",
+            headers: {
+              "X-API-USER": moolreUser,
+              "X-API-PUBKEY": moolrePubkey,
+              "Content-Type": "application/json",
+              "Idempotency-Key": reference,
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(15_000),
+          });
+          gatewayResult = record(await gatewayResponse.json());
+          code = text(gatewayResult.code, 20);
+        } catch (error) {
+          console.error("Moolre verified-phone prompt result is unknown:", error);
+          code = "TP18";
+          gatewayResponse = new Response(null, { status: 200 });
+        }
+      }
+      const initiated = gatewayResponse.ok && (
+        Number(gatewayResult.status) === 1 && (otpRequired || code === "TR099") ||
+        code === "TP18"
+      );
       if (!initiated) {
         console.error("Moolre rejected payment initialization:", gatewayResponse.status, code);
         return respond({ success: false, error: "Moolre could not start the Mobile Money request. Please try again or contact the store." }, 502, headers);

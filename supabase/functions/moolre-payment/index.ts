@@ -68,14 +68,24 @@ Deno.serve(async (req) => {
       if (!/^\d{4,12}$/.test(otpcode)) return json({ success: false, error: "Enter the verification code sent to your phone." }, 400, origin);
       const channel = ({ MTN: "13", Telecel: "6", AirtelTigo: "7" } as Record<string, string>)[order.momo_network || ""];
       if (!channel) return json({ success: false, error: "The Mobile Money network is invalid." }, 409, origin);
-      const response = await fetch(`${base}/open/transact/payment`, {
+      let response = await fetch(`${base}/open/transact/payment`, {
         method: "POST", headers,
         body: JSON.stringify({ type: 1, channel, currency: "GHS", amount: String(order.total), payer: digits(order.momo_number || "").startsWith("233") ? `0${digits(order.momo_number || "").slice(3)}` : digits(order.momo_number || ""), externalref: order.moolre_reference, accountnumber: account, otpcode }),
         signal: AbortSignal.timeout(15_000),
       });
-      const result = record(await response.json());
-      const code = text(result.code, 20);
-      if (!response.ok || Number(result.status) !== 1 || !["TP14", "TR099"].includes(code)) {
+      let result = record(await response.json());
+      let code = text(result.code, 20);
+      if (response.ok && Number(result.status) === 1 && code === "TP17") {
+        response = await fetch(`${base}/open/transact/payment`, {
+          method: "POST",
+          headers: { ...headers, "Idempotency-Key": order.moolre_reference },
+          body: JSON.stringify({ type: 1, channel, currency: "GHS", amount: String(order.total), payer: digits(order.momo_number || "").startsWith("233") ? `0${digits(order.momo_number || "").slice(3)}` : digits(order.momo_number || ""), externalref: order.moolre_reference, accountnumber: account }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        result = record(await response.json());
+        code = text(result.code, 20);
+      }
+      if (!response.ok || !(Number(result.status) === 1 && ["TP14", "TR099"].includes(code) || code === "TP18")) {
         console.error("Moolre OTP verification failed:", response.status, code || "no response code");
         const gatewayMessage = text(result.message, 180);
         return json({
